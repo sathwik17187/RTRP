@@ -429,6 +429,8 @@ function Chat() {
   const sidebarChats = users
     .filter(u => (myDisplayName ? u.name !== myDisplayName : true))
     .filter(u => {
+      if (searchTerm && u.name.toLowerCase().includes(searchTerm.toLowerCase())) return true;
+      if (u.name === selectedChat) return true;
       if (!currentRole) return true;
       if (currentRole === "Scout") return u.role === "Agent";
       if (currentRole === "Agent") return u.role === "Scout";

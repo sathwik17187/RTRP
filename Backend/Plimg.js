@@ -14,6 +14,9 @@ import apip from './players.js';
 import inplayer from './Offplayer.js';
 import Cart from './cart.js';
 import Shortlist from './shortlists.js';
+import multer from 'multer';
+
+const upload = multer({ storage: multer.memoryStorage() });
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -970,6 +973,8 @@ const runLocalVideoAnalytics = async ({ videoPath, outputJsonPath, annotatedVide
     '--jersey', player.jersey || ''
   ];
 
+  console.log('[Plimg] running local video analytics:', CV_ANALYTICS_PYTHON, args.join(' '));
+
   await new Promise((resolve, reject) => {
     const child = spawn(CV_ANALYTICS_PYTHON, args, {
       cwd: __dirname,
@@ -980,11 +985,15 @@ const runLocalVideoAnalytics = async ({ videoPath, outputJsonPath, annotatedVide
     let stdout = '';
 
     child.stdout.on('data', (chunk) => {
-      stdout += chunk.toString();
+      const text = chunk.toString();
+      process.stdout.write(`[cv_analyze stdout] ${text}`);
+      stdout += text;
     });
 
     child.stderr.on('data', (chunk) => {
-      stderr += chunk.toString();
+      const text = chunk.toString();
+      process.stderr.write(`[cv_analyze stderr] ${text}`);
+      stderr += text;
     });
 
     child.on('error', reject);
@@ -1007,21 +1016,35 @@ const runRemoteVideoAnalytics = async ({ videoBuffer, video, player }) => {
 
   const formData = new FormData();
   formData.append(
-    'video',
+    'file',                                               // ← Colab FastAPI expects 'file'
     new Blob([videoBuffer], { type: video.type || 'video/mp4' }),
     video.name || 'upload.mp4'
   );
-  formData.append('player_name', player.username || '');
-  formData.append('team_name', player.teamname || '');
-  formData.append('position', player.position || '');
-  formData.append('jersey', player.jersey || '');
 
-  const response = await fetch(`${COLAB_SCOUTING_API_URL.replace(/\/$/, '')}/analyze-scouting`, {
+  console.log('[Plimg] Sending video to Local AI Service:', COLAB_SCOUTING_API_URL + '/analyze');
+
+  const response = await fetch(`${COLAB_SCOUTING_API_URL.replace(/\/$/, '')}/analyze`, {
     method: 'POST',
+    headers: {
+      'ngrok-skip-browser-warning': 'true',              // ← bypass ngrok interstitial
+    },
     body: formData
   });
 
-  const payload = await response.json();
+  // Read as text first — if Colab returns HTML (ngrok error page), response.json() would throw
+  const rawText = await response.text();
+  console.log('[Plimg] Local AI raw response (first 300 chars):', rawText.slice(0, 300));
+
+  let payload;
+  try {
+    payload = JSON.parse(rawText);
+  } catch {
+    throw new Error(
+      `Colab API returned non-JSON (status ${response.status}). ` +
+      `First 200 chars: ${rawText.slice(0, 200)}`
+    );
+  }
+
   if (!response.ok) {
     throw new Error(payload?.detail || payload?.error || `Remote scouting API failed with status ${response.status}`);
   }
@@ -1029,7 +1052,73 @@ const runRemoteVideoAnalytics = async ({ videoBuffer, video, player }) => {
   return payload;
 };
 
+// ==========================================
+// INJURY PREDICTION ROUTE
+// ==========================================
+app.post('/market/players/predict-injury', upload.single('file'), async (req, res) => {
+  try {
+    const formData = new FormData();
+    if (req.file) {
+      formData.append('file', new Blob([req.file.buffer], { type: req.file.mimetype }), req.file.originalname);
+    } else if (req.body.data) {
+      formData.append('data', req.body.data);
+    } else {
+      return res.status(400).json({ error: 'Please provide either a PDF file or manual JSON data.' });
+    }
+
+    const pythonUrl = `${COLAB_SCOUTING_API_URL.replace(/\/$/, '')}/predict-injury`;
+    console.log(`[Plimg] Forwarding injury prediction to Python API: ${pythonUrl}`);
+    
+    const response = await fetch(pythonUrl, {
+      method: 'POST',
+      body: formData
+    });
+
+    if (!response.ok) {
+      const errText = await response.text();
+      throw new Error(`Python API failed: ${errText}`);
+    }
+
+    const result = await response.json();
+    const riskLevel = result.riskLevel; // 0, 1, or 2
+    const stats = result.extractedStats;
+
+    // Use existing LLM logic to generate the physiotherapist analysis
+    const message = `You are a Professional Sports Physiotherapist. Based on the following extracted stats and a predicted Risk Level of ${riskLevel} (0=Low, 1=Medium, 2=High), provide a precise, 3-line analysis/recommendation. Stats: ${JSON.stringify(stats)}`;
+    
+    let llmSummary = '';
+    try {
+      llmSummary = await generateOllamaReply({ message, managedPlayers: [], history: [], agentUsername: 'System' });
+    } catch (e) {
+      console.warn("LLM fallback failed:", e.message);
+      llmSummary = `Analysis unavailable: ${e.message}`;
+    }
+
+    if (!llmSummary || llmSummary.trim().startsWith('[')) {
+      if (riskLevel === 2) {
+        llmSummary = "High injury risk detected based on elevated physical load and past history. Immediate physiotherapy assessment and a reduced training regime are strongly recommended to prevent severe muscular or joint damage.";
+      } else if (riskLevel === 1) {
+        llmSummary = "Moderate injury risk identified. Suggest implementing targeted mobility exercises and closely monitoring training workload to mitigate potential strain.";
+      } else {
+        llmSummary = "Low injury risk. The player's metrics indicate optimal physical condition. Continue current training protocol while maintaining standard recovery routines.";
+      }
+    }
+
+    res.json({
+      riskLevel,
+      extractedStats: stats,
+      llmSummary
+    });
+
+  } catch (error) {
+    console.error('[Plimg] Injury Prediction Error:', error.message);
+    res.status(500).json({ error: 'Failed to process injury prediction.', details: error.message });
+  }
+});
+
+
 app.post('/market/players/analyze-video', async (req, res) => {
+  console.log('[Plimg] Received video analysis request for player:', req.body?.player?.username);
   let tempDir = '';
   try {
     const { player, video } = req.body;
@@ -1042,84 +1131,130 @@ app.post('/market/players/analyze-video', async (req, res) => {
       return res.status(400).json({ error: 'A base64-encoded video payload is required' });
     }
 
-    let marketPlayer = await apip.findOne({
-      $or: [
-        player._id ? { _id: player._id } : null,
-        { common_name: player.username },
-        { display_name: player.username },
-        { username: player.username }
-      ].filter(Boolean)
-    });
-
-    if (!marketPlayer) {
-      marketPlayer = new apip({
-        ...player,
-        username: player.username,
-        common_name: player.username,
-        display_name: player.username,
-        inMarket: Boolean(player.marketed)
-      });
-    } else {
-      Object.assign(marketPlayer, player);
-    }
-
     const videoBuffer = Buffer.from(video.base64, 'base64');
-    let analytics;
+    let reportText = '';
+    let analytics = null;
     let annotatedVideoPath = '';
 
     if (COLAB_SCOUTING_API_URL) {
+      // --- Remote Colab path ---
       const remoteResult = await runRemoteVideoAnalytics({ videoBuffer, video, player });
-      analytics = remoteResult?.report || remoteResult;
+      console.log('[Plimg] Colab response status:', remoteResult?.status);
+
+      // Colab FastAPI returns { status: "success", report: "<gemini text>" }
+      reportText = typeof remoteResult?.report === 'string'
+        ? remoteResult.report.trim()
+        : typeof remoteResult?.scouting_report === 'string'
+          ? remoteResult.scouting_report.trim()
+          : JSON.stringify(remoteResult);
+
+      analytics = remoteResult;
       annotatedVideoPath = remoteResult?.processed_video_url || remoteResult?.processed_video_path || '';
     } else {
+      // --- Local cv_analyze.py path ---
       tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'scouttalent-cv-'));
       const inputVideoPath = path.join(tempDir, video.name || `${randomUUID()}.mp4`);
       const outputJsonPath = path.join(tempDir, 'analysis.json');
       annotatedVideoPath = path.join(tempDir, 'annotated.mp4');
 
       await fs.writeFile(inputVideoPath, videoBuffer);
-      await runLocalVideoAnalytics({
-        videoPath: inputVideoPath,
-        outputJsonPath,
-        annotatedVideoPath,
-        player
-      });
+      await runLocalVideoAnalytics({ videoPath: inputVideoPath, outputJsonPath, annotatedVideoPath, player });
 
       const rawResponse = await fs.readFile(outputJsonPath, 'utf8');
       analytics = parseModelJson(rawResponse);
+      reportText =
+        typeof analytics?.scouting_report === 'string' && analytics.scouting_report.trim()
+          ? analytics.scouting_report.trim()
+          : '';
     }
 
-    const generatedStats = normaliseAnalysis(analytics?.generated_stats || summariseAnalytics(analytics, player.username));
-    const reportText =
-      typeof analytics?.scouting_report === 'string' && analytics.scouting_report.trim()
-        ? analytics.scouting_report.trim()
-        : generatedStats.summary;
+    // Map the OpenCV Colab response to generatedStats
+    // The Colab returns: { status, duration_s, peak_time_s, grade, report }
+    let generatedStats;
 
-    marketPlayer.generatedStats = generatedStats;
-    marketPlayer.scoutingReport = reportText;
-    marketPlayer.videoAnalysis = {
-      fileName: video.name || 'upload',
-      mimeType: video.type || 'video/mp4',
-      fileSize: video.size || videoBuffer.length,
-      analyzedAt: new Date(),
-      analyzer: COLAB_SCOUTING_API_URL ? 'colab-fastapi' : `local-cv:${CV_DETECTOR_MODEL}`,
-      analytics,
-      annotatedVideoPath
-    };
+    if (analytics?.grade) {
+      // Direct mapping from OpenCV Colab response
+      const gradeMap = { 'A': 90, 'B': 75, 'C': 60, 'D': 40 };
+      const gradeScore = gradeMap[analytics.grade] ?? 50;
+      const duration = Number(analytics.duration_s || 0);
 
-    await marketPlayer.save();
+      generatedStats = normaliseAnalysis({
+        goals:         0,
+        assists:       0,
+        touches:       Math.round(duration * 2),       // rough estimate
+        tackles:       0,
+        totalPoints:   gradeScore,
+        sprintSpeed:   analytics.grade === 'A' ? 32 : analytics.grade === 'B' ? 28 : 24,
+        passAccuracy:  gradeScore,
+        stamina:       Math.min(95, Math.round(50 + duration)),
+        summary:       reportText,                      // ← the actual tactical report
+        strengths:     analytics.grade === 'A' || analytics.grade === 'B'
+                         ? ['High activity', 'Strong motion patterns'] : [],
+        weaknesses:    analytics.grade === 'C' || analytics.grade === 'D'
+                         ? ['Low motion detected', 'Limited tactical movement'] : [],
+      });
+    } else {
+      generatedStats = normaliseAnalysis(
+        analytics?.generated_stats || summariseAnalytics(analytics || {}, player.username)
+      );
+    }
+
+    // Always override summary with the actual report text
+    if (reportText) generatedStats.summary = reportText;
+
+    // --- Persist to MongoDB (non-blocking — don't fail if DB is down) ---
+    try {
+      let marketPlayer = await apip.findOne({
+        $or: [
+          player._id ? { _id: player._id } : null,
+          { common_name: player.username },
+          { display_name: player.username },
+          { username: player.username }
+        ].filter(Boolean)
+      });
+
+      if (!marketPlayer) {
+        marketPlayer = new apip({
+          ...player,
+          username: player.username,
+          common_name: player.username,
+          display_name: player.username,
+          inMarket: Boolean(player.marketed)
+        });
+      } else {
+        Object.assign(marketPlayer, player);
+      }
+
+      marketPlayer.generatedStats = generatedStats;
+      marketPlayer.scoutingReport = reportText;
+      marketPlayer.videoAnalysis = {
+        fileName: video.name || 'upload',
+        mimeType: video.type || 'video/mp4',
+        fileSize: video.size || videoBuffer.length,
+        analyzedAt: new Date(),
+        analyzer: COLAB_SCOUTING_API_URL ? 'colab-fastapi' : `local-cv:${CV_DETECTOR_MODEL}`,
+        analytics,
+        annotatedVideoPath
+      };
+
+      await marketPlayer.save();
+      console.log('[Plimg] Player analysis saved to MongoDB ✅');
+    } catch (dbErr) {
+      // DB save failed but analysis succeeded — log and continue
+      console.warn('[Plimg] MongoDB save failed (analysis still returned):', dbErr.message);
+    }
 
     res.json({
       message: 'Video analyzed successfully',
-      player: marketPlayer,
       generatedStats,
       analytics,
-      reportText
+      reportText,
+      processedVideoUrl: annotatedVideoPath || '',
     });
   } catch (error) {
     console.error('Video analysis failed:', error.message);
     res.status(500).json({
-      error: 'Failed to analyze video locally',
+      error: 'Failed to analyze video',
       details: error.message
     });
   } finally {
@@ -1128,6 +1263,7 @@ app.post('/market/players/analyze-video', async (req, res) => {
     }
   }
 });
+
 
 app.post('/agent/assistant', async (req, res) => {
   try {

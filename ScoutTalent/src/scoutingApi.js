@@ -1,5 +1,5 @@
 const DEFAULT_SCOUTING_API_BASE_URL =
-  import.meta.env.VITE_SCOUTING_API_URL || 'https://shaggy-lions-jump.loca.lt';
+  import.meta.env.VITE_SCOUTING_API_URL || 'http://localhost:8000';
 
 const PLAYER_ANALYSIS_STORAGE_KEY = 'playerAnalysisByKey';
 
@@ -69,73 +69,45 @@ export const mergePlayerAnalysis = (player, analysis) => {
       ...(player?.videoAnalysis || {}),
       analytics: analysis.analytics,
     },
+    injuryPrediction: analysis.injuryPrediction || player?.injuryPrediction,
   };
 };
 
 export const uploadPlayerVideoForAnalysis = async (player, file) => {
-  const formData = new FormData();
-  formData.append('file', file);
-  formData.append('video', file);
-  formData.append('player_name', player?.username || player?.name || '');
-  formData.append('team_name', player?.teamname || player?.team_name || '');
-  formData.append('position', player?.position || '');
-  formData.append('jersey', player?.jersey || '');
+  // Convert file to base64 for the Node backend (which proxies to Colab — avoids CORS)
+  const base64 = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.split(',')[1]);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
 
-  const baseUrl = getScoutingApiBaseUrl();
-  const endpointCandidates = ['/analyze', '/analyze-scouting'];
-  let lastError = null;
+  const response = await fetch('http://localhost:5501/market/players/analyze-video', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      player,
+      video: {
+        base64,
+        name: file.name,
+        type: file.type,
+        size: file.size,
+      },
+    }),
+  });
 
-  for (const endpoint of endpointCandidates) {
-    try {
-      const response = await fetch(`${baseUrl}${endpoint}`, {
-        method: 'POST',
-        body: formData,
-      });
-
-      if (!response.ok) {
-        let detail = '';
-        try {
-          const errorPayload = await response.json();
-          detail = errorPayload.detail || errorPayload.error || '';
-        } catch (_error) {
-          detail = await response.text();
-        }
-
-        throw new Error(detail || `Upload failed with status ${response.status}.`);
-      }
-
-      const payload = await response.json();
-      const reportPayload = payload?.report;
-      const analytics =
-        reportPayload && typeof reportPayload === 'object'
-          ? reportPayload
-          : payload?.analytics && typeof payload.analytics === 'object'
-            ? payload.analytics
-            : null;
-
-      const reportText =
-        typeof reportPayload === 'string'
-          ? reportPayload
-          : payload?.reportText ||
-            payload?.report_text ||
-            analytics?.generated_stats?.summary ||
-            payload?.message ||
-            'Video analysis completed.';
-
-      return {
-        analytics,
-        reportText,
-        generatedStats: analytics?.generated_stats || createFallbackGeneratedStats(reportText),
-        processedVideoUrl: payload?.processed_video_url || payload?.processedVideoUrl || '',
-        raw: payload,
-      };
-    } catch (error) {
-      lastError = error;
-    }
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({ error: 'Unknown error' }));
+    throw new Error(errorData.details || errorData.error || `Upload failed with status ${response.status}`);
   }
 
-  throw new Error(
-    lastError?.message ||
-      'Could not reach the scouting analysis server. Please check that your Localtunnel URL is running.'
-  );
+  const data = await response.json();
+
+  return {
+    analytics: data.analytics,
+    reportText: data.reportText || '',
+    generatedStats: data.generatedStats || createFallbackGeneratedStats(data.reportText),
+    processedVideoUrl: data.processedVideoUrl || '',
+    raw: data,
+  };
 };

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import logo from '/logo.png';
-import { Home, User, Mail, Plus, Trash2, Video } from 'lucide-react';
+import { Home, User, Mail, Plus, Trash2, Video, Activity } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
 import {
@@ -34,6 +34,7 @@ export default function PlayerList() {
   const [message, setMessage] = useState('');
   const [showAddForm, setShowAddForm] = useState(false);
   const [uploadingPlayerKey, setUploadingPlayerKey] = useState('');
+  const [elapsedTime, setElapsedTime] = useState(0);
   const [newPlayer, setNewPlayer] = useState({
     username: '', teamname: '', position: '', country: '', jersey: '', image: '', age: '', height: '', heightFeet: '', heightInches: '', weight: '', foot: ''
   });
@@ -293,6 +294,13 @@ export default function PlayerList() {
     }
   };
 
+  // Timer effect — ticks every second while analysis is running
+  React.useEffect(() => {
+    if (!uploadingPlayerKey) { setElapsedTime(0); return; }
+    const interval = setInterval(() => setElapsedTime(t => t + 1), 1000);
+    return () => clearInterval(interval);
+  }, [uploadingPlayerKey]);
+
   const handleVideoUpload = async (event) => {
     const file = event.target.files?.[0];
     const player = selectedPlayerRef.current;
@@ -365,8 +373,62 @@ export default function PlayerList() {
 
   const marketToShow = [...localMarket, ...serverOnlyMarket];
 
+  const analysisSteps = [
+    { label: 'Loading YOLO model',      seconds: 20  },
+    { label: 'Tracking players',         seconds: 90  },
+    { label: 'Sending data to Gemini',   seconds: 120 },
+    { label: 'Generating scouting report', seconds: 180 },
+  ];
+  const currentStep = analysisSteps.findIndex((s, i) => {
+    const next = analysisSteps[i + 1];
+    return elapsedTime < (next ? next.seconds : Infinity);
+  });
+  const activeStep = currentStep === -1 ? analysisSteps.length - 1 : currentStep;
+
+  const fmt = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+
   return (
     <div>
+    {/* ── Full-screen analysis overlay ── */}
+    {uploadingPlayerKey && (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm">
+        <div className="bg-white rounded-2xl shadow-2xl p-8 w-[420px] text-center">
+          {/* Spinner */}
+          <div className="flex justify-center mb-6">
+            <div className="w-16 h-16 border-4 border-blue-200 border-t-blue-600 rounded-full animate-spin" />
+          </div>
+          <h2 className="text-2xl font-bold text-gray-800 mb-1">Analyzing Video</h2>
+          <p className="text-gray-500 text-sm mb-6">AI scouting in progress — please don't close this tab</p>
+
+          {/* Step list */}
+          <div className="space-y-3 text-left mb-6">
+            {analysisSteps.map((step, i) => (
+              <div key={i} className="flex items-center gap-3">
+                {i < activeStep ? (
+                  <span className="w-6 h-6 rounded-full bg-green-500 flex items-center justify-center text-white text-xs">✓</span>
+                ) : i === activeStep ? (
+                  <span className="w-6 h-6 rounded-full bg-blue-500 flex items-center justify-center">
+                    <span className="w-2.5 h-2.5 rounded-full bg-white animate-pulse" />
+                  </span>
+                ) : (
+                  <span className="w-6 h-6 rounded-full bg-gray-200" />
+                )}
+                <span className={`text-sm ${
+                  i === activeStep ? 'text-blue-700 font-semibold' :
+                  i < activeStep  ? 'text-green-700' : 'text-gray-400'
+                }`}>{step.label}</span>
+              </div>
+            ))}
+          </div>
+
+          {/* Elapsed timer */}
+          <div className="bg-blue-50 rounded-lg p-3">
+            <p className="text-blue-700 font-mono text-lg font-bold">{fmt(elapsedTime)}</p>
+            <p className="text-blue-500 text-xs">elapsed — usually 3–5 minutes</p>
+          </div>
+        </div>
+      </div>
+    )}
     <div className="flex min-h-screen bg-white font-[Buenard]">
       <input
         ref={fileInputRef}
@@ -459,6 +521,9 @@ export default function PlayerList() {
                   >
                     <Video size={16} /> {uploadingPlayerKey === getPlayerKey(player) ? 'Analyzing...' : 'Add Video'}
                   </button>
+                  <Link to="/injury-predictor" state={{ player }} className="flex items-center gap-2 bg-indigo-500 text-white px-5 py-3 rounded-lg hover:bg-indigo-600 transition-all duration-300 text-sm font-medium">
+                    <Activity size={16} /> Predict Injury
+                  </Link>
                   <button onClick={() => addToMarket(player)} disabled={isLoading} className="flex items-center gap-2 bg-green-500 text-white px-6 py-3 rounded-lg hover:bg-green-600 disabled:opacity-50 transition-all duration-300 text-sm font-medium">
                     <Plus size={16} /> {player.marketed ? 'Added' : 'Add to Market'}
                   </button>
@@ -492,6 +557,9 @@ export default function PlayerList() {
                   >
                     <Video size={16} /> {uploadingPlayerKey === getPlayerKey(player) ? 'Analyzing...' : 'Upload Video'}
                   </button>
+                  <Link to="/injury-predictor" state={{ player }} className="flex items-center gap-2 bg-indigo-500 text-white px-5 py-3 rounded-lg hover:bg-indigo-600 transition-all duration-300 text-sm font-medium">
+                    <Activity size={16} /> Predict Injury
+                  </Link>
                   <button onClick={() => removeFromMarket(player)} disabled={isLoading} className="flex items-center gap-2 bg-red-500 text-white px-4 py-3 rounded-lg hover:bg-red-600 disabled:opacity-50 transition-all duration-300 text-sm font-medium"><Trash2 size={16} /> Remove</button>
                 </div>
               </div>

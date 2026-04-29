@@ -517,44 +517,88 @@ function App() {
               </div>
             </div>
 
-            <div className="space-y-6">
-              <p className="text-gray-700 leading-relaxed">
-                Lorem Ipsum is simply dummy text of the printing and typesetting industry. Lorem Ipsum has been the industry's standard dummy text ever since the 1500s, when an unknown printer took a galley of type and scrambled it to make a type specimen book.
-              </p>
-              
-              <p className="text-gray-700 leading-relaxed">
-                It has survived not only five centuries, but also the leap into electronic typesetting, remaining essentially unchanged. It was popularised in the 1960s with the release of Letraset sheets containing Lorem Ipsum passages, and more recently with desktop publishing software like Aldus PageMaker including versions of Lorem Ipsum.
-              </p>
-
-              <div className="grid grid-cols-2 gap-4 mt-8">
-                <div className="bg-blue-50 p-4 rounded-lg">
-                  <div className="text-2xl font-bold text-blue-800">98%</div>
-                  <div className="text-sm text-blue-600">Fitness Level</div>
+            {activePlayer?.injuryPrediction ? (
+              <div className="space-y-6">
+                {/* Risk Level Badge */}
+                <div className={`p-6 rounded-2xl border-l-8 shadow-sm flex items-center justify-between ${
+                  activePlayer.injuryPrediction.riskLevel === 2 ? 'bg-red-50 border-red-500 text-red-800' :
+                  activePlayer.injuryPrediction.riskLevel === 1 ? 'bg-yellow-50 border-yellow-500 text-yellow-800' :
+                  'bg-green-50 border-green-500 text-green-800'
+                }`}>
+                  <div>
+                    <p className="text-sm font-semibold uppercase tracking-wider mb-1">Risk Level</p>
+                    <h3 className="text-3xl font-bold">
+                      {activePlayer.injuryPrediction.riskLevel === 2 ? 'High Risk' :
+                       activePlayer.injuryPrediction.riskLevel === 1 ? 'Moderate Risk' :
+                       'Low Risk'}
+                    </h3>
+                  </div>
+                  <div className="text-5xl">
+                    {activePlayer.injuryPrediction.riskLevel === 2 ? '🔴' : activePlayer.injuryPrediction.riskLevel === 1 ? '🟡' : '🟢'}
+                  </div>
                 </div>
-                <div className="bg-blue-50 p-4 rounded-lg">
-                  <div className="text-2xl font-bold text-blue-800">72 bpm</div>
-                  <div className="text-sm text-blue-600">Resting Heart Rate</div>
+
+                {/* Physiotherapist LLM Analysis */}
+                <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
+                  <div className="flex items-center gap-3 mb-4">
+                    <span className="text-2xl">📋</span>
+                    <h3 className="text-xl font-bold text-gray-800">Scout's Analysis (Physiotherapist)</h3>
+                  </div>
+                  <p className="text-gray-700 leading-relaxed italic bg-gray-50 p-4 rounded-xl border-l-4 border-gray-300">
+                    "{activePlayer.injuryPrediction.llmSummary}"
+                  </p>
+                </div>
+
+                {/* Metrics */}
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-6">
+                  <div className="bg-blue-50 p-4 rounded-xl">
+                    <div className="text-2xl font-bold text-blue-800">{activePlayer.injuryPrediction.extractedStats.Matches_Played_Past_Season || 0}</div>
+                    <div className="text-sm text-blue-600">Matches</div>
+                  </div>
+                  <div className="bg-blue-50 p-4 rounded-xl">
+                    <div className="text-2xl font-bold text-blue-800">{activePlayer.injuryPrediction.extractedStats.Training_Hours_Per_Week || 0}h</div>
+                    <div className="text-sm text-blue-600">Training/Wk</div>
+                  </div>
+                  <div className="bg-blue-50 p-4 rounded-xl">
+                    <div className="text-2xl font-bold text-blue-800">{activePlayer.injuryPrediction.extractedStats.Previous_Injury_Count || 0}</div>
+                    <div className="text-sm text-blue-600">Past Injuries</div>
+                  </div>
+                  <div className="bg-blue-50 p-4 rounded-xl">
+                    <div className="text-2xl font-bold text-blue-800">{activePlayer.injuryPrediction.extractedStats.Stress_Level_Score || 0}/10</div>
+                    <div className="text-sm text-blue-600">Stress Level</div>
+                  </div>
                 </div>
               </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div className="bg-blue-50 p-4 rounded-lg">
-                  <div className="text-2xl font-bold text-blue-800">8.2%</div>
-                  <div className="text-sm text-blue-600">Body Fat</div>
+            ) : (
+              <div className="space-y-6">
+                <div className="bg-gray-50 p-8 rounded-2xl text-center border-2 border-dashed border-gray-200">
+                  <p className="text-gray-500 mb-4">No ML injury prediction generated for this player yet.</p>
+                  <p className="text-sm text-gray-400">Go to the Playerlist and use the Predict Injury tool to analyze health reports.</p>
                 </div>
-                <div className="bg-blue-50 p-4 rounded-lg">
-                  <div className="text-2xl font-bold text-blue-800">68 kg</div>
-                  <div className="text-sm text-blue-600">Muscle Mass</div>
+
+                <div className="grid grid-cols-2 gap-4 mt-8">
+                  <div className="bg-blue-50 p-4 rounded-lg">
+                    <div className="text-2xl font-bold text-blue-800">98%</div>
+                    <div className="text-sm text-blue-600">Fitness Level</div>
+                  </div>
+                  <div className="bg-blue-50 p-4 rounded-lg">
+                    <div className="text-2xl font-bold text-blue-800">72 bpm</div>
+                    <div className="text-sm text-blue-600">Resting Heart Rate</div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="bg-blue-50 p-4 rounded-lg">
+                    <div className="text-2xl font-bold text-blue-800">8.2%</div>
+                    <div className="text-sm text-blue-600">Body Fat</div>
+                  </div>
+                  <div className="bg-blue-50 p-4 rounded-lg">
+                    <div className="text-2xl font-bold text-blue-800">68 kg</div>
+                    <div className="text-sm text-blue-600">Muscle Mass</div>
+                  </div>
                 </div>
               </div>
-
-              {/* Additional padding to maintain consistent height */}
-              <div className="mt-8 p-4 bg-blue-50 rounded-lg">
-                <p className="text-gray-700 text-sm leading-relaxed">
-                  Maintaining peak physical condition is crucial for professional performance. Regular monitoring of vital statistics ensures optimal gameplay and injury prevention.
-                </p>
-              </div>
-            </div>
+            )}
           </div>
         );
       default:

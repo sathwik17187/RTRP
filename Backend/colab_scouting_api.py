@@ -34,6 +34,7 @@ app.mount("/content", StaticFiles(directory="/content"), name="content")
 
 MODEL_NAME = os.getenv("COLAB_YOLO_MODEL", "yolo26x.pt")
 MODEL = YOLO(MODEL_NAME)
+FRAME_PROCESS_INTERVAL = max(1, int(os.getenv("FRAME_PROCESS_INTERVAL", "5")))
 
 
 def centroid(box):
@@ -170,6 +171,8 @@ def analyze_video(input_path: Path, output_video_path: Path, metadata: dict):
     frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     homography = pitch_homography(width, height)
 
+    print(f"[analyze_video] video={input_path.name}, frames={frame_count}, fps={fps:.2f}, size={width}x{height}, interval={FRAME_PROCESS_INTERVAL}")
+
     writer = cv2.VideoWriter(
         str(output_video_path),
         cv2.VideoWriter_fourcc(*"mp4v"),
@@ -200,20 +203,22 @@ def analyze_video(input_path: Path, output_video_path: Path, metadata: dict):
         if not ok:
             break
 
-        result = MODEL.predict(frame, imgsz=1280, conf=0.25, verbose=False)[0]
         person_detections = []
         ball_detections = []
+        if FRAME_PROCESS_INTERVAL <= 1 or frame_idx % FRAME_PROCESS_INTERVAL == 0:
+            print(f"[analyze_video] processing frame {frame_idx+1}/{frame_count}")
+            result = MODEL.predict(frame, imgsz=1280, conf=0.25, verbose=False)[0]
 
-        if result.boxes is not None:
-            for box in result.boxes:
-                cls_id = int(box.cls.item())
-                conf = float(box.conf.item())
-                xyxy = box.xyxy[0].tolist()
-                if cls_id == PERSON_CLASS_ID:
-                    role = role_from_crop(frame, xyxy)
-                    person_detections.append(as_detection(xyxy, conf, role))
-                elif cls_id == BALL_CLASS_ID:
-                    ball_detections.append(as_detection(xyxy, conf, "ball"))
+            if result.boxes is not None:
+                for box in result.boxes:
+                    cls_id = int(box.cls.item())
+                    conf = float(box.conf.item())
+                    xyxy = box.xyxy[0].tolist()
+                    if cls_id == PERSON_CLASS_ID:
+                        role = role_from_crop(frame, xyxy)
+                        person_detections.append(as_detection(xyxy, conf, role))
+                    elif cls_id == BALL_CLASS_ID:
+                        ball_detections.append(as_detection(xyxy, conf, "ball"))
 
         tracked_people = person_tracker.update(detections=person_detections)
         tracked_balls = ball_tracker.update(detections=ball_detections)
@@ -376,6 +381,9 @@ async def analyze_scouting(
         "position": position,
         "jersey": jersey,
     }
+
+    print(f"[analyze_scouting] received {video.filename} ({input_path.stat().st_size} bytes) for analysis")
+    print(f"[analyze_scouting] frame interval={FRAME_PROCESS_INTERVAL}")
 
     try:
         report = analyze_video(input_path, output_video_path, metadata)

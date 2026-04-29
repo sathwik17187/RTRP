@@ -18,8 +18,13 @@ import DarkVeil from './Darkveil.jsx'
 import Agent from './Agent.jsx'
 import Sprofile from './Sprofile.jsx'
 import Cart from './Cart.jsx'
+import InjuryPredictor from './InjuryPredictor.jsx'
 
 const router=createBrowserRouter([
+  {
+    path: '/injury-predictor',
+    element: <InjuryPredictor/>
+  },
   {
     path: '/',
     element: <App/>
